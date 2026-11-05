@@ -62,15 +62,23 @@ function requireAuthApi(req, res, next) {
 // ─── Database ─────────────────────────────────────────────────────────────────
 const DB_PATH = path.join(BASE, 'data.json');
 
-// In-memory cache: used in local dev (single persistent process) for performance.
-// In Vercel serverless, warm instances can serve multiple requests but different
-// instances don't share memory — so a write on one instance leaves others stale.
-// To avoid serving outdated data after an upload/edit, blob mode always fetches
-// fresh from Blob on each request. The blob URL is cached after first discovery
-// to skip the list() call on every request.
+// In-memory cache.
+// Blob ops are metered (list/put = "advanced", uncached reads = "simple"), so:
+//  - the data.json URL is derived from the token instead of calling list();
+//  - public reads (visitors, bots, WIP check, static assets) reuse the cached
+//    copy for up to PUBLIC_CACHE_MS; admin reads always fetch fresh from Blob.
+//  - if this instance wrote recently, its own copy is trusted (avoids stale reads).
+const PUBLIC_CACHE_MS = 60000;
 let dbCache = null;
-let blobUrl = null;
+let dbFetchedAt = 0;
 let dbCacheWrittenAt = 0; // timestamp of the last writeDB call on this instance
+let blobUrl = deriveBlobUrl();
+
+// Token format: vercel_blob_rw_<storeId>_<secret> → https://<storeid>.public.blob.vercel-storage.com
+function deriveBlobUrl() {
+  const m = /^vercel_blob_rw_([A-Za-z0-9]+)_/.exec(process.env.BLOB_READ_WRITE_TOKEN || '');
+  return m ? `https://${m[1].toLowerCase()}.public.blob.vercel-storage.com/db/data.json` : null;
+}
 
 function readLocalDB() {
   if (!fs.existsSync(DB_PATH)) return { projects: [] };
@@ -78,7 +86,14 @@ function readLocalDB() {
   catch { return { projects: [] }; }
 }
 
-async function readDB() {
+async function fetchBlobDB(url) {
+  const res = await fetch(url + '?t=' + Date.now(), {
+    headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+  });
+  return res.ok ? res.json() : null;
+}
+
+async function readDB(req) {
   if (!USE_BLOB) {
     // Local dev: single persistent process — memory is always current
     if (dbCache) return dbCache;
@@ -86,16 +101,16 @@ async function readDB() {
     return dbCache;
   }
 
-  // Blob mode: if this instance wrote the DB recently, trust its in-memory cache.
-  // This avoids stale CDN reads for sequential operations on the same warm instance
-  // (which is the common case for a single admin session). Cross-instance reads
-  // still go to Blob once the 30-second window expires.
-  if (dbCache && Date.now() - dbCacheWrittenAt < 30000) {
-    return dbCache;
+  const now = Date.now();
+  if (dbCache) {
+    if (now - dbCacheWrittenAt < 30000) return dbCache;
+    const fresh = req && isAuthenticated(req);
+    if (!fresh && now - dbFetchedAt < PUBLIC_CACHE_MS) return dbCache;
   }
 
-  // Cache cold or stale: fetch fresh from Blob with CDN cache bypass headers.
-  if (!blobUrl) {
+  let data = blobUrl ? await fetchBlobDB(blobUrl) : null;
+  if (!data) {
+    // Derived URL missing or not responding: fall back to list()
     const { blobs } = await list({ prefix: 'db/data.json' });
     if (blobs.length === 0) {
       // First deploy: seed blob from the data.json bundled in the repo
@@ -104,13 +119,11 @@ async function readDB() {
       return local;
     }
     blobUrl = blobs[0].url;
+    data = await fetchBlobDB(blobUrl);
+    if (!data) throw new Error('readDB: blob fetch failed');
   }
-
-  const res = await fetch(blobUrl + '?t=' + Date.now(), {
-    headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
-  });
-  if (!res.ok) throw new Error(`readDB: blob fetch failed (${res.status})`);
-  dbCache = await res.json();
+  dbCache = data;
+  dbFetchedAt = Date.now();
   return dbCache;
 }
 
@@ -256,7 +269,7 @@ app.use(wrap(async (req, res, next) => {
   // Admin, API, assets always pass through regardless of WIP mode
   if (req.path.startsWith('/admin') || req.path.startsWith('/api') ||
       req.path.startsWith('/uploads') || req.path.startsWith('/fonts')) return next();
-  const db = await readDB();
+  const db = await readDB(req);
   if (db.about && db.about.wip && !isAuthenticated(req)) {
     return res.send(buildWipHtml(db.about));
   }
@@ -346,12 +359,12 @@ app.get('/api/health', (req, res) => {
 
 // ─── About API ────────────────────────────────────────────────────────────────
 app.get('/api/about', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   res.json(db.about || { email: '', instagram: '', bio: '' });
 }));
 
 app.put('/api/about', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const { email = '', instagram = '', instagramUrl = '', bio = '', wip = false } = req.body;
   db.about = { email, instagram, instagramUrl, bio, wip: !!wip };
   await writeDB(db);
@@ -363,7 +376,7 @@ app.put('/api/about', wrap(async (req, res) => {
 // Projects created before the draft feature existed have no `published` field —
 // treat that as published, so nothing already live silently disappears.
 app.get('/api/projects', wrap(async (req, res) => {
-  const { projects } = await readDB();
+  const { projects } = await readDB(req);
   const visible = req.query.all ? projects : projects.filter(p => p.published !== false);
   const sorted = [...visible]
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
@@ -372,7 +385,7 @@ app.get('/api/projects', wrap(async (req, res) => {
 }));
 
 app.post('/api/projects', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const { title = '', client = '', year = '', description = '' } = req.body;
   const maxOrder = db.projects.reduce((m, p) => Math.max(m, p.sort_order ?? 0), -1);
   const project = {
@@ -389,7 +402,7 @@ app.post('/api/projects', wrap(async (req, res) => {
 
 // PUT reorder must come before PUT :id
 app.put('/api/projects/reorder', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const { order } = req.body;
   order.forEach(o => {
     const p = db.projects.find(x => x.id === o.id);
@@ -404,7 +417,7 @@ app.put('/api/projects/reorder', wrap(async (req, res) => {
 // Cleans up Blob files for images removed from the list, and for any
 // temp blobs the client deleted before saving (passed as filesToDelete).
 app.put('/api/projects/:id/state', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const pid = parseInt(req.params.id);
   const p   = db.projects.find(x => x.id === pid);
   if (!p) return res.status(404).json({ error: 'Not found' });
@@ -440,7 +453,7 @@ app.put('/api/projects/:id/state', wrap(async (req, res) => {
 }));
 
 app.put('/api/projects/:id', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const p  = db.projects.find(x => x.id === parseInt(req.params.id));
   if (!p) return res.status(404).json({ error: 'Not found' });
   const { title, client, year, description, sort_order, published } = req.body;
@@ -455,7 +468,7 @@ app.put('/api/projects/:id', wrap(async (req, res) => {
 }));
 
 app.delete('/api/projects/:id', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const p  = db.projects.find(x => x.id === parseInt(req.params.id));
   if (p) {
     await Promise.all(p.images.map(deleteImageRecord));
@@ -467,7 +480,7 @@ app.delete('/api/projects/:id', wrap(async (req, res) => {
 
 // Bulk delete: { ids: [1, 2, 3] }
 app.delete('/api/projects', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const ids = (req.body.ids || []).map(Number);
   const toDelete = db.projects.filter(p => ids.includes(p.id));
   await Promise.all(toDelete.flatMap(p => p.images.map(deleteImageRecord)));
@@ -502,7 +515,7 @@ app.post('/api/upload-temp', upload.single('image'), wrap(async (req, res) => {
 }));
 
 app.post('/api/projects/:id/images/register', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const pid = parseInt(req.params.id);
   const p   = db.projects.find(x => x.id === pid);
   if (!p) return res.status(404).json({ error: 'Not found' });
@@ -536,7 +549,7 @@ app.post('/api/projects/:id/images/register', wrap(async (req, res) => {
 }));
 
 app.post('/api/projects/:id/images', upload.array('images', 200), wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const pid = parseInt(req.params.id);
   const p   = db.projects.find(x => x.id === pid);
   if (!p) return res.status(404).json({ error: 'Not found' });
@@ -576,7 +589,7 @@ app.post('/api/projects/:id/images', upload.array('images', 200), wrap(async (re
 }));
 
 app.put('/api/images/reorder', wrap(async (req, res) => {
-  const db = await readDB();
+  const db = await readDB(req);
   const { order } = req.body;
   db.projects.forEach(p =>
     p.images.forEach(img => {
@@ -589,7 +602,7 @@ app.put('/api/images/reorder', wrap(async (req, res) => {
 }));
 
 app.put('/api/images/:id', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const id  = parseInt(req.params.id);
   let img = null;
   for (const p of db.projects) {
@@ -605,7 +618,7 @@ app.put('/api/images/:id', wrap(async (req, res) => {
 }));
 
 app.delete('/api/images/:id', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const id  = parseInt(req.params.id);
   for (const p of db.projects) {
     const img = p.images.find(i => i.id === id);
@@ -621,7 +634,7 @@ app.delete('/api/images/:id', wrap(async (req, res) => {
 
 // Bulk delete: { ids: [1, 2, 3] }
 app.delete('/api/images', wrap(async (req, res) => {
-  const db  = await readDB();
+  const db  = await readDB(req);
   const ids = (req.body.ids || []).map(Number);
   const toDelete = [];
   db.projects.forEach(p => {
