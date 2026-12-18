@@ -666,7 +666,7 @@ function openAboutFromIndex() {
   viewport.style.transition = 'none';
   closeGridVisual(window.innerWidth > 768);
   if (location.hash !== '#about') history.pushState(null, '', '#about');
-  openAboutVisual();
+  openAboutVisual(true);
   void viewport.getBoundingClientRect(); // commit the new position before re-enabling transitions
   viewport.style.transition = '';
 }
@@ -920,7 +920,7 @@ function closeGridVisual(keepAbout = false) {
     // Calling closeAboutVisual() here would trigger its viewport transitions and fight the grid slide-out.
     closeAboutTimers.forEach(clearTimeout);
     closeAboutTimers = [];
-    document.body.classList.remove('about-open', 'about-closing');
+    document.body.classList.remove('about-open', 'about-closing', 'about-from-index');
     aboutLink.textContent = 'About';
     aboutLink.style.transition = '';
     aboutLink.style.opacity = '';
@@ -971,7 +971,7 @@ function closeGridVisual(keepAbout = false) {
     document.body.classList.add('index-closing');
     setTimeout(() => {
       document.body.classList.remove('index-closing');
-    }, 360);
+    }, 400); // a little past the slide, so its layout work can't land on the last frames
   }
   document.body.classList.remove('index-open');
   // Returning to about from index: restore "Back" label (was reset to "About" on index open)
@@ -1018,8 +1018,14 @@ function crossFadeLabel(el, newText) {
   crossFadeTimers.set(el, timer);
 }
 
-function showMetaBack() {
+function showMetaBack(fromIndex = false) {
   if (window.innerWidth > 768) return;
+  if (fromIndex) {
+    // The whole meta-group is hidden during the slide and fades in afterwards:
+    // animating the height here would only cost a layout per frame.
+    metaBack.style.cssText = 'display: block; pointer-events: auto;';
+    return;
+  }
   // Measure natural height invisibly (no layout impact)
   metaBack.style.display = 'block';
   metaBack.style.visibility = 'hidden';
@@ -1075,9 +1081,10 @@ function hideMetaBack() {
   setTimeout(cleanup, 750);
 }
 
-function openAboutVisual() {
+function openAboutVisual(fromIndex = false) {
   closeAboutTimers.forEach(clearTimeout);
   closeAboutTimers = [];
+  document.body.classList.toggle('about-from-index', fromIndex);
   document.body.classList.remove('about-closing', 'about-to-index');
   if (window.innerWidth > 768) {
     crossFadeLabel(aboutLink, 'On view');
@@ -1086,7 +1093,7 @@ function openAboutVisual() {
     crossFadeLabel(aboutLink, 'Close');
     crossFadeLabel(galleryIndexBtn, 'Back to');
     crossFadeLabel(expandBtn, aboutSource === 'index' ? 'Index overview' : 'Viewer');
-    showMetaBack();
+    showMetaBack(fromIndex);
   }
   document.body.classList.add('about-open');
 }
@@ -1111,7 +1118,7 @@ function closeAboutVisual() {
   document.body.classList.add('about-closing');
 
   closeAboutTimers.push(setTimeout(() => {
-    document.body.classList.remove('about-open', 'about-closing', 'about-to-index');
+    document.body.classList.remove('about-open', 'about-closing', 'about-to-index', 'about-from-index');
   }, 800));
 }
 

@@ -838,6 +838,12 @@ body.about-to-index.about-open.about-closing #viewport {
     transition: opacity 0.5s ease;
   }
 
+  /* Index → About: the content only appears once the slide is over, so it can
+     fade in right away instead of waiting a further 0.35s. */
+  body.about-open.about-from-index:not(.about-closing) #about-content {
+    animation-delay: 0s;
+  }
+
   /* Keep viewer content hidden during the 0.35s close slide. */
   body.index-closing #about-content {
     display: none !important;
@@ -853,18 +859,13 @@ body.about-to-index.about-open.about-closing #viewport {
     z-index: 60;
   }
 
-  /* Grid overlay padding-bottom clips the scroll area above the bars.
-     No extra content padding needed — 0 lets content fill to the clip edge. */
-  body.index-open #index-cols {
-    padding-bottom: 0;
-  }
-
   /* On mobile the index slides in/out from the right (reuses the global
      translateX transform). Override duration to match bar animation. */
   #grid-overlay {
     display: flex;
     flex-direction: column;
     transition: transform 0.35s ease;
+    will-change: transform; /* own layer up front, not at the start of the slide */
     padding-bottom: 80px;
   }
   #grid-overlay[hidden] { display: none !important; }
@@ -899,9 +900,10 @@ body.about-to-index.about-open.about-closing #viewport {
     -webkit-overflow-scrolling: touch;
     align-items: stretch;
     padding: var(--pad);
-    /* Clears the fixed bottom bar (Index/Expand) so the last project isn't
-       hidden underneath it. */
-    padding-bottom: 56px;
+    /* Grid overlay padding-bottom clips the scroll area above the bars, so no
+       extra padding here. Don't make it depend on body.index-open: it would
+       re-layout the whole photo list just as the slide-out starts. */
+    padding-bottom: 0;
     gap: 3px;
   }
 
