@@ -659,14 +659,14 @@ function openAbout() {
 }
 
 // Index → About. The photo is already off-screen behind the index, so it must
-// stay there: no slide-out animation, and no transition while it moves from the
+// stay there: no transition while it moves from the
 // index's hidden position (left) to the About one (right).
 function openAboutFromIndex() {
   aboutSource = 'index';
   viewport.style.transition = 'none';
   closeGridVisual(window.innerWidth > 768);
   if (location.hash !== '#about') history.pushState(null, '', '#about');
-  openAboutVisual(true);
+  openAboutVisual();
   void viewport.getBoundingClientRect(); // commit the new position before re-enabling transitions
   viewport.style.transition = '';
 }
@@ -920,7 +920,7 @@ function closeGridVisual(keepAbout = false) {
     // Calling closeAboutVisual() here would trigger its viewport transitions and fight the grid slide-out.
     closeAboutTimers.forEach(clearTimeout);
     closeAboutTimers = [];
-    document.body.classList.remove('about-open', 'about-closing', 'about-from-index');
+    document.body.classList.remove('about-open', 'about-closing');
     aboutLink.textContent = 'About';
     aboutLink.style.transition = '';
     aboutLink.style.opacity = '';
@@ -1075,10 +1075,9 @@ function hideMetaBack() {
   setTimeout(cleanup, 750);
 }
 
-function openAboutVisual(fromIndex = false) {
+function openAboutVisual() {
   closeAboutTimers.forEach(clearTimeout);
   closeAboutTimers = [];
-  document.body.classList.toggle('about-from-index', fromIndex);
   document.body.classList.remove('about-closing', 'about-to-index');
   if (window.innerWidth > 768) {
     crossFadeLabel(aboutLink, 'On view');
@@ -1112,7 +1111,7 @@ function closeAboutVisual() {
   document.body.classList.add('about-closing');
 
   closeAboutTimers.push(setTimeout(() => {
-    document.body.classList.remove('about-open', 'about-closing', 'about-to-index', 'about-from-index');
+    document.body.classList.remove('about-open', 'about-closing', 'about-to-index');
   }, 800));
 }
 
