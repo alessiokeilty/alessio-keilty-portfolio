@@ -552,17 +552,7 @@ function bindEvents() {
         history.replaceState(null, '', location.pathname);
       }
     } else if (window.innerWidth <= 768 && document.body.classList.contains('index-open')) {
-      // Mobile: About from index — same slide-out as going to viewer.
-      // about-from-index suppresses the viewport animation (CSS), viewport.transition
-      // must be 'none' when index-open is removed so it snaps (not slides) to 100vw.
-      aboutSource = 'index';
-      document.body.classList.add('about-from-index');
-      viewport.style.transition = 'none';
-      void viewport.getBoundingClientRect();
-      closeGridVisual(false); // grid slides right, bar slides to viewer pos, sidebar fades in
-      if (location.hash !== '#about') history.pushState(null, '', '#about');
-      openAboutVisual();
-      requestAnimationFrame(() => { viewport.style.transition = ''; });
+      openAboutFromIndex();
     } else {
       openAbout();
     }
@@ -582,22 +572,7 @@ function bindEvents() {
     if (document.body.classList.contains('about-open') && !document.body.classList.contains('index-open')) {
       closeAbout();
     } else if (gridOverlay.classList.contains('open')) {
-      if (window.innerWidth <= 768) {
-        // Mobile index → About: same slide-out as going to viewer.
-        aboutSource = 'index';
-        document.body.classList.add('about-from-index');
-        viewport.style.transition = 'none';
-        void viewport.getBoundingClientRect();
-        closeGridVisual(false); // grid slides right, bar slides to viewer pos, sidebar fades in
-        if (location.hash !== '#about') history.pushState(null, '', '#about');
-        openAboutVisual();
-        requestAnimationFrame(() => { viewport.style.transition = ''; });
-      } else {
-        // Desktop index → About: slide grid out, then open about
-        closeGridVisual(true);
-        if (location.hash !== '#about') history.pushState(null, '', '#about');
-        openAboutVisual();
-      }
+      openAboutFromIndex();
     } else {
       openAbout();
     }
@@ -683,12 +658,31 @@ function openAbout() {
   openAboutVisual();
 }
 
+// Index → About. The photo is already off-screen behind the index, so it must
+// stay there: no slide-out animation, and no transition while it moves from the
+// index's hidden position (left) to the About one (right).
+function openAboutFromIndex() {
+  aboutSource = 'index';
+  viewport.style.transition = 'none';
+  closeGridVisual(window.innerWidth > 768);
+  if (location.hash !== '#about') history.pushState(null, '', '#about');
+  openAboutVisual(true);
+  void viewport.getBoundingClientRect(); // commit the new position before re-enabling transitions
+  viewport.style.transition = '';
+}
+
 function closeAbout() {
   if (location.hash === '#about') { history.back(); return; }
   closeAboutVisual();
 }
 
 window.addEventListener('popstate', () => {
+  // Browser forward from the index to About
+  if (location.hash === '#about' && gridOverlay.classList.contains('open') &&
+      !document.body.classList.contains('about-open')) {
+    openAboutFromIndex();
+    return;
+  }
   if (gridOverlay.classList.contains('open') && location.hash !== '#index') {
     closeGridVisual(document.body.classList.contains('about-open'));
   }
@@ -724,28 +718,16 @@ function updateIndexOnview() {
 }
 
 /* ─── Index nav About button (desktop only) ─────────────────────── */
-indexNavAbout.addEventListener('click', () => {
-  closeGridVisual(true);
-  if (location.hash !== '#about') history.pushState(null, '', '#about');
-  openAboutVisual();
-});
+indexNavAbout.addEventListener('click', openAboutFromIndex);
 
 indexOnview.addEventListener('click', () => {
   closeGridVisual(false);
   history.replaceState(null, '', location.pathname);
 });
 
-indexAbout.addEventListener('click', () => {
-  closeGridVisual(true);
-  if (location.hash !== '#about') history.pushState(null, '', '#about');
-  openAboutVisual();
-});
+indexAbout.addEventListener('click', openAboutFromIndex);
 
-indexAuthor.addEventListener('click', () => {
-  closeGridVisual(true);
-  if (location.hash !== '#about') history.pushState(null, '', '#about');
-  openAboutVisual();
-});
+indexAuthor.addEventListener('click', openAboutFromIndex);
 
 function openGridVisual(instant = false) {
   gridHideOnEnd = false;
@@ -1093,10 +1075,11 @@ function hideMetaBack() {
   setTimeout(cleanup, 750);
 }
 
-function openAboutVisual() {
+function openAboutVisual(fromIndex = false) {
   closeAboutTimers.forEach(clearTimeout);
   closeAboutTimers = [];
-  document.body.classList.remove('about-closing');
+  document.body.classList.toggle('about-from-index', fromIndex);
+  document.body.classList.remove('about-closing', 'about-to-index');
   if (window.innerWidth > 768) {
     crossFadeLabel(aboutLink, 'On view');
     showMetaBack();
@@ -1115,7 +1098,6 @@ function closeAboutVisual() {
   closeAboutTimers.forEach(clearTimeout);
   closeAboutTimers = [];
 
-  document.body.classList.remove('about-from-index');
   crossFadeLabel(aboutLink, 'About');
   if (window.innerWidth > 768) {
     hideMetaBack();

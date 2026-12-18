@@ -570,7 +570,7 @@ body.about-open.about-closing #viewport {
   pointer-events: none;
 }
 
-/* Mobile: skip viewport slide when About is opened directly from the index
+/* Skip viewport slide when About is opened directly from the index
    (grid was covering the viewport — no need to slide it out again) */
 body.about-from-index:not(.about-closing) #viewport {
   animation: none;
